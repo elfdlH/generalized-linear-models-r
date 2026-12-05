@@ -4,7 +4,7 @@ Ce dépôt regroupe deux travaux pratiques réalisés en **2025–2026** à l'**
 
 ---
 
-## 1. 🫀 Régression Logistique — Prédiction du Risque Coronarien (Framingham)
+## 1.  Régression Logistique — Prédiction du Risque Coronarien (Framingham)
 
 * **Auteure :** EL FADILI Hajar
 * **Outil :** R (`MASS`, `ResourceSelection`, `pROC`, `caret`)
