@@ -1,0 +1,430 @@
+---
+title: "Logistic Regression TP"
+---
+
+ÉTAPE 1 : CHARGEMENT ET EXPLORATION
+```{r}
+# 1. Charger les librairies nécessaires
+library(tidyverse)
+library(MASS)
+library(caret)
+library(pROC)
+library(car)
+library(ResourceSelection)
+library(pscl)
+library(e1071)  # Pour SMOTE si nécessaire
+library(knitr)
+
+# 2. Charger les données
+data <- read.csv("framingham.csv")
+
+# 3. Afficher la structure des données
+str(data)
+```
+```{r}
+# 4. Affichage des premières lignes
+head(data, 10)
+
+# 5. Nombre total d'observations et de variables
+cat("Nombre d'observations:", nrow(data), "\n")
+cat("Nombre de variables:", ncol(data), "\n")
+
+```
+```{r}
+# 6. Résumé statistique
+summary(data)
+```
+```{r}
+# 7. Vérifier les valeurs manquantes
+cat("\n--- Valeurs manquantes par variable ---\n")
+colSums(is.na(data))
+```
+```{r}
+# 8. Distribution de la variable cible
+cat("\n--- Distribution de TenYearCHD ---\n")
+table(data$TenYearCHD)
+prop.table(table(data$TenYearCHD)) * 100
+```
+ANALYSE COMPLÈTE DES NA PAR CLASSE
+```{r}
+#Pourcentage de NA par classe
+na_by_class <- prop.table(table(data$TenYearCHD, is.na(data$glucose)), margin = 1) * 100
+print(na_by_class)
+```
+
+```{r}
+# 1. Variables avec des NA (d'après l'analyse précédente)
+vars_with_na <- c("education", "cigsPerDay", "BPMeds", "totChol", 
+                  "BMI", "heartRate", "glucose")
+
+# 2. Pour chaque variable, vérifier la distribution des NA par classe
+
+cat("=== DISTRIBUTION DES VALEURS MANQUANTES PAR CLASSE ===\n\n")
+
+for (var in vars_with_na) {
+  cat("---", var, "---\n")
+  
+  # Tableau de contingence
+  table_na <- table(data$TenYearCHD, is.na(data[[var]]))
+  print(table_na)
+  
+  # Pourcentages
+  pct_na <- prop.table(table_na, margin = 1) * 100
+  print(round(pct_na, 2))
+  
+  cat("\n")
+}
+```
+
+```{r}
+# 3. Résumé synthétique
+cat("=== RÉSUMÉ SYNTHÉTIQUE ===\n")
+
+summary_table <- data.frame(
+  Variable = character(),
+  NA_Total = integer(),
+  NA_Percent = numeric(),
+  NA_Class0_Percent = numeric(),
+  NA_Class1_Percent = numeric(),
+  Decision = character(),
+  stringsAsFactors = FALSE
+)
+
+# On suppose que vars_with_na contient les noms des colonnes ayant des NA
+for (var in vars_with_na) {
+  na_total <- sum(is.na(data[[var]]))
+  na_percent <- round(na_total / nrow(data) * 100, 2)
+  
+  
+  # Calcul direct des pourcentages par classe
+  na_class0 <- sum(is.na(data[[var]]) & data$TenYearCHD == 0)
+  na_class1 <- sum(is.na(data[[var]]) & data$TenYearCHD == 1)
+  
+  pct_class0 <- round(na_class0 / sum(data$TenYearCHD == 0) * 100, 2)
+  pct_class1 <- round(na_class1 / sum(data$TenYearCHD == 1) * 100, 2)
+  
+  # Décision basée sur le pourcentage
+  if (na_percent < 1) {
+    decision <- "SUPPRIMER (NA négligeable)"
+  } else if (na_percent < 5) {
+    decision <- "IMPUTER (médiane/mode)"
+  } else {
+    decision <- "IMPUTER ATTENTIVEMENT"
+  }
+  
+  summary_table <- rbind(summary_table, data.frame(
+    Variable = var,
+    NA_Total = na_total,
+    NA_Percent = na_percent,
+    NA_Class0_Percent = pct_class0,
+    NA_Class1_Percent = pct_class1,
+    Decision = decision,
+    stringsAsFactors = FALSE
+  ))
+}
+
+print(summary_table)
+```
+ÉTAPE 2 : NETTOYAGE + IMPUTATION HYBRIDE
+```{r}
+
+# 1. Copie des données originales
+data_clean <- data
+
+# 2. SUPPRESSION des variables avec <1% de NA
+# heartRate (1 NA), BMI (19 NA), cigsPerDay (29 NA)
+# On supprime les LIGNES avec NA pour ces variables
+data_clean <- data_clean[complete.cases(data_clean[, c("heartRate", "BMI", "cigsPerDay")]), ]
+
+cat("Après suppression des NA (heartRate, BMI, cigsPerDay):\n")
+cat("Nombre d'observations:", nrow(data_clean), "\n\n")
+
+# 3. IMPUTATION des variables avec 1-10% de NA
+# totChol(50 NA), BPMeds(53 NA), education, glucose
+
+# totChol -> Médiane
+mediane_totChol <- median(data_clean$totChol, na.rm = TRUE)
+data_clean$totChol[is.na(data_clean$totChol)] <- mediane_totChol
+
+# BPMeds -> Mode (0 car la plupart sont 0)
+mode_BPMeds <- as.integer(names(sort(table(data_clean$BPMeds), decreasing = TRUE))[1])
+data_clean$BPMeds[is.na(data_clean$BPMeds)] <- mode_BPMeds
+
+# education -> Mode
+mode_education <- as.integer(names(sort(table(data_clean$education), decreasing = TRUE))[1])
+data_clean$education[is.na(data_clean$education)] <- mode_education
+
+# glucose -> Médiane (variable importante!)
+mediane_glucose <- median(data_clean$glucose, na.rm = TRUE)
+data_clean$glucose[is.na(data_clean$glucose)] <- mediane_glucose
+
+# 4. Vérification finale
+cat("=== VÉRIFICATION FINALE ===\n")
+cat("Nombre d'observations finales:", nrow(data_clean), "\n")
+cat("Nombre de variables:", ncol(data_clean), "\n\n")
+
+cat("--- Valeurs manquantes restantes ---\n")
+colSums(is.na(data_clean))
+
+# 5. Conversion de TenYearCHD en numerique
+data_clean$TenYearCHD <- as.numeric(data_clean$TenYearCHD)
+
+# 6. Distribution finale des classes
+cat("\n--- Distribution TenYearCHD finale ---\n")
+table(data_clean$TenYearCHD)
+prop.table(table(data_clean$TenYearCHD)) * 100
+
+# 7. Sauvegarde
+write.csv(data_clean, "framingham_clean_imputed.csv", row.names = FALSE)
+```
+ÉTAPE 3 : DIVISION STRATIFIÉE 80%/20%
+```{r}
+# 1. Fixer la graine pour reproductibilité
+set.seed(123)
+
+# 2. Création de l'échantillon stratifié
+train_index <- createDataPartition(data_clean$TenYearCHD, 
+                                   p = 0.80, 
+                                   list = FALSE)
+
+# 3. Séparation des données
+train_data <- data_clean[train_index, ]
+test_data <- data_clean[-train_index, ]
+
+# 4. Vérification des tailles
+cat("=== TAILLES DES ÉCHANTILLONS ===\n")
+cat("Apprentissage:", nrow(train_data), "observations\n")
+cat("Validation:", nrow(test_data), "observations\n\n")
+
+# 5. Vérification de la distribution dans l'APPRENTISSAGE
+cat("=== DISTRIBUTION DANS APPRENTISSAGE ===\n")
+table(train_data$TenYearCHD)
+prop.table(table(train_data$TenYearCHD)) * 100
+
+# 6. Vérification de la distribution dans la VALIDATION
+cat("\n=== DISTRIBUTION DANS VALIDATION ===\n")
+table(test_data$TenYearCHD)
+prop.table(table(test_data$TenYearCHD)) * 100
+
+# 7. Comparaison avec l'original
+cat("\n=== COMPARAISON AVEC ORIGINAL ===\n")
+cat("Original: ", round(prop.table(table(data_clean$TenYearCHD))*100, 2), "%\n")
+cat("Apprentissage: ", round(prop.table(table(train_data$TenYearCHD))*100, 2), "%\n")
+cat("Validation: ", round(prop.table(table(test_data$TenYearCHD))*100, 2), "%\n")
+
+# 8. Sauvegarde
+write.csv(train_data, "framingham_train.csv", row.names = FALSE)
+write.csv(test_data, "framingham_test.csv", row.names = FALSE)
+```
+
+ÉTAPE 4 : AJUSTEMENT DU MODÈLE LOGISTIQUE
+```{r}
+
+# 1. Modèle complet avec toutes les variables
+model_full <- glm(TenYearCHD ~ ., data = train_data, family = binomial(link = "logit"))
+
+# 2. Résumé du modèle
+cat("=== RÉSUMÉ DU MODÈLE COMPLET ===\n")
+summary(model_full)
+
+# 3. Extraire les coefficients
+cat("\n=== COEFFICIENTS ===(Estimate)\n")
+coef(model_full)
+
+
+# 4. Intervalles de confiance
+cat("\n=== INTERVALLES DE CONFIANCE (95%) ===\n")
+confint(model_full)
+
+# 5. Déviance du modèle
+cat("\n=== DÉVIANCE ===\n")
+cat("Déviance résiduelle:", deviance(model_full), "\n")
+cat("Degrés de liberté:", df.residual(model_full), "\n")
+
+# 6. AIC du modèle
+cat("\n=== CRITÈRES D'INFORMATION ===\n")
+cat("AIC:", AIC(model_full), "\n")
+```
+ÉTAPE 5 : SÉLECTION DE VARIABLES (Stepwise AIC)
+```{r}
+# 1. Lancer la sélection pas à pas (direction = "both" = avant et arrière)
+# On part du modèle complet (model_full)
+model_step <- stepAIC(model_full, direction = "both", trace = TRUE)
+
+# 2. Résumé du modèle final sélectionné
+cat("\n=== RÉSUMÉ DU MODÈLE FINAL SÉLECTIONNÉ ===\n")
+summary(model_step)
+
+# 3. Comparaison des AIC
+cat("\n=== COMPARAISON AIC ===\n")
+cat("AIC Modèle Complet :", AIC(model_full), "\n")
+cat("AIC Modèle Final   :", AIC(model_step), "\n")
+
+# 4. Liste des variables finales
+cat("\n=== VARIABLES DU MODÈLE FINAL ===\n")
+names(coef(model_step))
+``
+```
+
+ÉTAPE 7 : TESTS D'ADÉQUATION
+```{r}
+# 1. Calculer les probabilités prédites sur l'échantillon d'apprentissage
+train_pred <- predict(model_step, type = "response")
+
+# 2. Test d'Hosmer-Lemeshow
+library(ResourceSelection)
+hl_test <- hoslem.test(train_data$TenYearCHD, train_pred, g = 10)
+cat("=== TEST D'HOSMER-LEMESHOW ===\n")
+print(hl_test)
+cat("\nInterprétation : p-value > 0.05 = Bon ajustement\n\n")
+
+# 3. Pseudo R² (McFadden)
+library(pscl)
+pR2_model <- pR2(model_step)
+cat("=== PSEUDO R² (McFadden) ===\n")
+print(pR2_model["McFadden"])
+cat("\nInterprétation : 0.2-0.4 = Excellent ajustement\n\n")
+
+# 4. Déviance et comparaison
+cat("=== DÉVIANCE ===\n")
+cat("Déviance Nulle (modèle sans variables) :", deviance(glm(TenYearCHD ~ 1, data=train_data, family=binomial)), "\n")
+cat("Déviance Résiduelle (notre modèle)     :", deviance(model_step), "\n")
+cat("Réduction de déviance:", round((2841.5 - 2522.7)/2841.5 * 100, 2), "%\n")
+``
+```
+ÉTAPE 8 : ANALYSE DES RÉSIDUS
+
+```{r}
+
+# 1. Extraire les résidus de déviance
+res_dev <- residuals(model_step, type = "deviance")
+
+# 2. Extraire les résidus de Pearson
+res_pearson <- residuals(model_step, type = "pearson")
+
+# 3. Graphique des résidus vs valeurs ajustées
+par(mfrow = c(2, 2))
+plot(fitted(model_step), res_dev, 
+     main = "Résidus de Déviance vs Valeurs Ajustées",
+     xlab = "Probabilité Prédite", ylab = "Résidus",
+     pch = 19, col = rgb(0,0,0,0.3))
+abline(h = 0, col = "red", lwd = 2)
+
+
+```
+```{r}
+# 4. QQ Plot des résidus
+qqnorm(res_dev, main = "QQ Plot des Résidus de Déviance")
+qqline(res_dev, col = "red", lwd = 2)
+
+# 5. Valeurs extrêmes (|résidu| > 2)
+extreme_obs <- which(abs(res_dev) > 2)
+cat("=== OBSERVATIONS AVEC RÉSIDUS EXTREMES (>2) ===\n")
+cat("Nombre:", length(extreme_obs), "\n")
+cat("Indices:", extreme_obs[1:min(10, length(extreme_obs))], "\n\n")
+
+```
+```{r}
+
+# 6. Influence (Distance de Cook)
+cooks_d <- cooks.distance(model_step)
+plot(cooks_d, main = "Distance de Cook", 
+     ylab = "Distance de Cook", pch = 19, col = rgb(0,0,0,0.3))
+abline(h = 4/nrow(train_data), col = "red", lwd = 2)
+cat("=== OBSERVATIONS INFLUENTES (Cook > 4/n) ===\n")
+influential_obs <- which(cooks_d > 4/nrow(train_data))
+cat("Nombre:", length(influential_obs), "\n")
+cat("Indices:", influential_obs[1:min(10, length(influential_obs))], "\n")
+```
+
+ÉTAPE 9 : MATRICE DE CONFUSION
+```{r}
+# 1. Prédictions sur l'échantillon de TEST
+test_pred <- predict(model_step, newdata = test_data, type = "response")
+
+# 2. Classification avec seuil STANDARD (0.50)
+test_class_0.5 <- ifelse(test_pred > 0.50, 1, 0)
+
+# 3. Classification avec seuil MÉDICAL (0.25)
+test_class_0.25 <- ifelse(test_pred > 0.25, 1, 0)
+
+# 4. Matrice de confusion SEUIL 0.50
+cat("=== MATRICE DE CONFUSION (SEUIL 0.50) ===\n")
+conf_matrix_0.5 <- table(Predicted = test_class_0.5, Actual = test_data$TenYearCHD)
+print(conf_matrix_0.5)
+
+# 5. Métriques SEUIL 0.50
+TP_0.5 <- conf_matrix_0.5[2,2]
+FP_0.5 <- conf_matrix_0.5[1,2]
+TN_0.5 <- conf_matrix_0.5[1,1]
+FN_0.5 <- conf_matrix_0.5[2,1]
+
+cat("\n--- Métriques Seuil 0.50 ---\n")
+cat("Sensibilité (True Positive Rate):", round(TP_0.5/(TP_0.5+FN_0.5)*100, 2), "%\n")
+cat("Spécificité (True Negative Rate):", round(TN_0.5/(TN_0.5+FP_0.5)*100, 2), "%\n")
+cat("Précision:", round(TP_0.5/(TP_0.5+FP_0.5)*100, 2), "%\n")
+cat("Accuracy:", round((TP_0.5+TN_0.5)/(TP_0.5+TN_0.5+FP_0.5+FN_0.5)*100, 2), "%\n")
+
+# 6. Matrice de confusion SEUIL 0.25
+cat("\n=== MATRICE DE CONFUSION (SEUIL 0.25) ===\n")
+conf_matrix_0.25 <- table(Predicted = test_class_0.25, Actual = test_data$TenYearCHD)
+print(conf_matrix_0.25)
+
+# 7. Métriques SEUIL 0.25
+TP_0.25 <- conf_matrix_0.25[2,2]
+FP_0.25 <- conf_matrix_0.25[1,2]
+TN_0.25 <- conf_matrix_0.25[1,1]
+FN_0.25 <- conf_matrix_0.25[2,1]
+
+cat("\n--- Métriques Seuil 0.25 ---\n")
+cat("Sensibilité (True Positive Rate):", round(TP_0.25/(TP_0.25+FN_0.25)*100, 2), "%\n")
+cat("Spécificité (True Negative Rate):", round(TN_0.25/(TN_0.25+FP_0.25)*100, 2), "%\n")
+cat("Précision:", round(TP_0.25/(TP_0.25+FP_0.25)*100, 2), "%\n")
+cat("Accuracy:", round((TP_0.25+TN_0.25)/(TP_0.25+TN_0.25+FP_0.25+FN_0.25)*100, 2), "%\n")
+
+# 8. Comparaison
+cat("\n=== COMPARAISON DES SEUILS ===\n")
+comparison <- data.frame(
+  Seuil = c("0.50", "0.25"),
+  Sensibilite = c(round(TP_0.5/(TP_0.5+FN_0.5)*100, 2), round(TP_0.25/(TP_0.25+FN_0.25)*100, 2)),
+  Specificite = c(round(TN_0.5/(TN_0.5+FP_0.5)*100, 2), round(TN_0.25/(TN_0.25+FP_0.25)*100, 2)),
+  Precision = c(round(TP_0.5/(TP_0.5+FP_0.5)*100, 2), round(TP_0.25/(TP_0.25+FP_0.25)*100, 2)),
+  Accuracy = c(round((TP_0.5+TN_0.5)/(TP_0.5+TN_0.5+FP_0.5+FN_0.5)*100, 2), 
+               round((TP_0.25+TN_0.25)/(TP_0.25+TN_0.25+FP_0.25+FN_0.25)*100, 2))
+)
+print(comparison)
+```
+
+ÉTAPE 10 : COURBE ROC ET AUC
+```{r}
+
+# 1. Calculer la courbe ROC
+roc_curve <- roc(test_data$TenYearCHD, test_pred, 
+                 auc = TRUE, ci = TRUE, print.auc = TRUE)
+
+# 2. Tracer la courbe
+plot(roc_curve, 
+     main = "Courbe ROC - Prédiction du Risque Coronarien",
+     col = "blue", lwd = 2, grid = TRUE, legacy.axes = TRUE)
+
+# 3. Ajouter le seuil optimal (optionnel)
+coords(roc_curve, "best", ret = c("threshold", "sensitivity", "specificity"))
+
+# 4. Afficher l'AUC
+cat("\n=== AUC (Area Under Curve) ===\n")
+cat("AUC:", auc(roc_curve), "\n")
+cat("Intervalle de confiance 95%:", ci(roc_curve), "\n")
+
+# 5. Interprétation
+cat("\nInterprétation de l'AUC :\n")
+cat("0.5 = Hasard\n")
+cat("0.7-0.8 = Acceptable\n")
+cat("0.8-0.9 = Excellent\n")
+cat("0.9-1.0 = Exceptionnel\n")
+
+# 6. Sauvegarder l'image pour le rapport
+png("courbe_roc.png", width = 800, height = 600)
+plot(roc_curve, main = "Courbe ROC - Prédiction du Risque Coronarien",
+     col = "blue", lwd = 2, grid = TRUE)
+dev.off()
+```
